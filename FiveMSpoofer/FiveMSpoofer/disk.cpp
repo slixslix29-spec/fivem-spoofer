@@ -1,10 +1,7 @@
 #include "disk.h"
 #include "registry.h"
-#include <windows.h>
 #include <winioctl.h>
 #include <random>
-#include <sstream>
-#include <iomanip>
 #include <cstring>
 
 #pragma comment(lib, "advapi32.lib")
@@ -13,7 +10,7 @@ namespace Disk {
 
 std::wstring GenerateRandomSerial() {
     std::mt19937 rng(std::random_device{}());
-    std::uniform_int_distribution<uint32_t> d(0, 0xFFFFFF);
+    std::uniform_int_distribution<uint32_t> d(0, 0xFFFFFFu);
     wchar_t buf[32];
     swprintf_s(buf, L"%06X%06X%06X", d(rng), d(rng), d(rng));
     return buf;
@@ -27,8 +24,8 @@ uint32_t GenerateRandomVolumeSerial() {
 std::vector<DriveInfo> EnumDrives() {
     std::vector<DriveInfo> result;
     DWORD drives = GetLogicalDrives();
-    wchar_t sysRoot[4] = {};
-    GetSystemDirectoryW(sysRoot, 4);
+    wchar_t sysDir[4]{};
+    GetSystemDirectoryW(sysDir, 4);
 
     for (int i = 0; i < 26; ++i) {
         if (!(drives & (1u << i))) continue;
@@ -38,40 +35,38 @@ std::vector<DriveInfo> EnumDrives() {
         DriveInfo info{};
         info.letter     = static_cast<wchar_t>(L'A' + i);
         info.devicePath = std::wstring(L"\\\\.\\") + info.letter + L":";
-        info.isSystem   = (towupper(sysRoot[0]) == towupper(info.letter));
+        info.isSystem   = (towupper(sysDir[0]) == towupper(info.letter));
 
         wchar_t volName[MAX_PATH], fsName[32];
         DWORD serial = 0;
-        if (GetVolumeInformationW(root, volName, MAX_PATH, &serial, nullptr, nullptr, fsName, 32)) {
+        if (GetVolumeInformationW(root, volName, MAX_PATH,
+                &serial, nullptr, nullptr, fsName, 32)) {
             info.volumeSerial = serial;
             info.fsType       = fsName;
         }
 
         HANDLE hDev = CreateFileW(info.devicePath.c_str(), 0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
         if (hDev != INVALID_HANDLE_VALUE) {
             STORAGE_PROPERTY_QUERY q{};
             q.PropertyId = StorageDeviceProperty;
             q.QueryType  = PropertyStandardQuery;
             BYTE buf[1024]{};
             DWORD returned = 0;
-            if (DeviceIoControl(hDev, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q),
-                    buf, sizeof(buf), &returned, nullptr)) {
+            if (DeviceIoControl(hDev, IOCTL_STORAGE_QUERY_PROPERTY,
+                    &q, sizeof(q), buf, sizeof(buf), &returned, nullptr)) {
                 auto* desc = reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(buf);
-                if (desc->SerialNumberOffset && desc->SerialNumberOffset < returned) {
-                    char* sn = reinterpret_cast<char*>(buf) + desc->SerialNumberOffset;
+                auto readStr = [&](DWORD offset, std::wstring& out) {
+                    if (!offset || offset >= returned) return;
+                    const char* s = reinterpret_cast<char*>(buf) + offset;
                     int len = 0;
-                    while (sn[len] && len < 64) ++len;
-                    info.serial.assign(sn, sn + len);
-                    while (!info.serial.empty() && info.serial.back() == L' ') info.serial.pop_back();
-                }
-                if (desc->ProductIdOffset && desc->ProductIdOffset < returned) {
-                    char* pid = reinterpret_cast<char*>(buf) + desc->ProductIdOffset;
-                    int len = 0;
-                    while (pid[len] && len < 64) ++len;
-                    info.model.assign(pid, pid + len);
-                    while (!info.model.empty() && info.model.back() == L' ') info.model.pop_back();
-                }
+                    while (s[len] && len < 64) ++len;
+                    out.assign(s, s + len);
+                    while (!out.empty() && out.back() == L' ') out.pop_back();
+                };
+                readStr(desc->SerialNumberOffset, info.serial);
+                readStr(desc->ProductIdOffset,    info.model);
             }
             CloseHandle(hDev);
         }
@@ -82,13 +77,11 @@ std::vector<DriveInfo> EnumDrives() {
 
 bool WriteVolumeSerial(wchar_t letter, uint32_t newSerial) {
     std::wstring path = std::wstring(L"\\\\.\\") + letter + L":";
-
     HANDLE hVol = CreateFileW(path.c_str(),
         GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_EXISTING,
         FILE_FLAG_NO_BUFFERING, nullptr);
-
     if (hVol == INVALID_HANDLE_VALUE) return false;
 
     BYTE sector[512]{};
@@ -96,14 +89,14 @@ bool WriteVolumeSerial(wchar_t letter, uint32_t newSerial) {
     bool ok = false;
 
     if (ReadFile(hVol, sector, 512, &bytesRead, nullptr) && bytesRead == 512) {
-        bool isNtfs = (memcmp(sector + 3, "NTFS    ", 8) == 0);
-        bool isFat32 = (memcmp(sector + 82, "FAT32   ", 8) == 0);
-        bool isFat16 = (memcmp(sector + 54, "FAT16   ", 8) == 0);
+        const bool isNtfs  = (memcmp(sector + 3,  "NTFS    ", 8) == 0);
+        const bool isFat32 = (memcmp(sector + 82, "FAT32   ", 8) == 0);
+        const bool isFat16 = (memcmp(sector + 54, "FAT16   ", 8) == 0);
 
         if (isNtfs) {
             uint64_t current;
             memcpy(&current, sector + 0x48, 8);
-            uint64_t fresh = (current & 0xFFFFFFFF00000000ULL) | static_cast<uint64_t>(newSerial);
+            uint64_t fresh = (current & 0xFFFFFFFF00000000ULL) | newSerial;
             memcpy(sector + 0x48, &fresh, 8);
         } else if (isFat32) {
             memcpy(sector + 0x43, &newSerial, 4);
@@ -116,7 +109,6 @@ bool WriteVolumeSerial(wchar_t letter, uint32_t newSerial) {
 
         LARGE_INTEGER li{};
         SetFilePointerEx(hVol, li, nullptr, FILE_BEGIN);
-
         DWORD written = 0;
         ok = WriteFile(hVol, sector, 512, &written, nullptr) && written == 512;
         if (ok) FlushFileBuffers(hVol);
@@ -126,51 +118,38 @@ bool WriteVolumeSerial(wchar_t letter, uint32_t newSerial) {
     return ok;
 }
 
-bool SpoofWmiDiskSerial(const std::wstring& devicePath, const std::wstring& newSerial) {
-    std::wstring letter = devicePath.substr(devicePath.size() - 2, 1);
-
-    auto subkeys = Registry::EnumSubkeys(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\IDE");
-    for (auto& vendor : subkeys) {
-        auto devices = Registry::EnumSubkeys(HKEY_LOCAL_MACHINE,
-            L"SYSTEM\\CurrentControlSet\\Enum\\IDE\\" + vendor);
-        for (auto& dev : devices) {
-            std::wstring path = L"SYSTEM\\CurrentControlSet\\Enum\\IDE\\" + vendor + L"\\" + dev;
-            std::wstring friendly;
-            Registry::ReadString(HKEY_LOCAL_MACHINE, path, L"FriendlyName", friendly);
-            Registry::WriteString(HKEY_LOCAL_MACHINE, path + L"\\Device Parameters\\Partmgr",
-                L"DiskId", newSerial);
+bool SpoofWmiDiskSerial(const std::wstring& newSerial) {
+    static const wchar_t* buses[] = {
+        L"SYSTEM\\CurrentControlSet\\Enum\\IDE",
+        L"SYSTEM\\CurrentControlSet\\Enum\\SCSI",
+        nullptr
+    };
+    for (int b = 0; buses[b]; ++b) {
+        for (const auto& vendor : Registry::EnumSubkeys(HKEY_LOCAL_MACHINE, buses[b])) {
+            std::wstring vPath = std::wstring(buses[b]) + L"\\" + vendor;
+            for (const auto& dev : Registry::EnumSubkeys(HKEY_LOCAL_MACHINE, vPath)) {
+                std::wstring dPath = vPath + L"\\" + dev;
+                Registry::WriteString(HKEY_LOCAL_MACHINE,
+                    dPath + L"\\Device Parameters\\Partmgr", L"DiskId", newSerial);
+            }
         }
     }
-
-    auto nvme = Registry::EnumSubkeys(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\SCSI");
-    for (auto& vendor : nvme) {
-        auto devices = Registry::EnumSubkeys(HKEY_LOCAL_MACHINE,
-            L"SYSTEM\\CurrentControlSet\\Enum\\SCSI\\" + vendor);
-        for (auto& dev : devices) {
-            std::wstring path = L"SYSTEM\\CurrentControlSet\\Enum\\SCSI\\" + vendor + L"\\" + dev;
-            Registry::WriteString(HKEY_LOCAL_MACHINE, path + L"\\Device Parameters\\Partmgr",
-                L"DiskId", newSerial);
-        }
-    }
-
     return true;
 }
 
 bool SpoofEnumDiskEntries(const std::wstring& newSerial) {
-    std::wstring enumPath = L"SYSTEM\\CurrentControlSet\\Services\\disk\\Enum";
+    static const wchar_t kEnum[] = L"SYSTEM\\CurrentControlSet\\Services\\disk\\Enum";
     DWORD count = 0;
-    Registry::ReadDword(HKEY_LOCAL_MACHINE, enumPath, L"Count", count);
-
+    Registry::ReadDword(HKEY_LOCAL_MACHINE, kEnum, L"Count", count);
     for (DWORD i = 0; i < count; ++i) {
         wchar_t idx[16];
         swprintf_s(idx, L"%u", i);
         std::wstring val;
-        Registry::ReadString(HKEY_LOCAL_MACHINE, enumPath, idx, val);
+        Registry::ReadString(HKEY_LOCAL_MACHINE, kEnum, idx, val);
         if (val.empty()) continue;
-
         std::wstring devPath = L"SYSTEM\\CurrentControlSet\\Enum\\" + val;
-        Registry::WriteString(HKEY_LOCAL_MACHINE, devPath, L"HardwareID",
-            L"Disk&Ven_SPOOF&Prod_DISK&Rev_0001");
+        Registry::WriteString(HKEY_LOCAL_MACHINE, devPath,
+            L"HardwareID", L"Disk&Ven_SPOOF&Prod_DISK&Rev_0001");
         Registry::WriteString(HKEY_LOCAL_MACHINE,
             devPath + L"\\Device Parameters\\Partmgr", L"DiskId", newSerial);
     }
@@ -181,19 +160,18 @@ bool SpoofAll() {
     bool ok = true;
     std::wstring newSerial = GenerateRandomSerial();
 
-    for (auto& drive : EnumDrives()) {
+    for (const auto& drive : EnumDrives()) {
         uint32_t newVol = GenerateRandomVolumeSerial();
-        bool wrote = WriteVolumeSerial(drive.letter, newVol);
-        if (!wrote && drive.isSystem) {
+        if (!WriteVolumeSerial(drive.letter, newVol) && drive.isSystem)
             ok = false;
-        }
-        SpoofWmiDiskSerial(drive.devicePath, newSerial);
     }
 
+    SpoofWmiDiskSerial(newSerial);
     SpoofEnumDiskEntries(newSerial);
 
     Registry::WriteString(HKEY_LOCAL_MACHINE,
-        L"HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0\\DiskController\\0\\DiskPeripheral\\0",
+        L"HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0"
+        L"\\DiskController\\0\\DiskPeripheral\\0",
         L"Identifier", newSerial);
 
     return ok;

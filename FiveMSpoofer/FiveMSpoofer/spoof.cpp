@@ -9,23 +9,36 @@ namespace Spoof {
 
 Result Run(int mask, Progress cb) {
     Result r;
+    int done = 0;
+    int total = __builtin_popcount(mask);
+    if (total == 0) return r;
 
-    if (cb) cb(L"Spoofing MAC address...", 10);
-    r.mac  = (mask & COMP_MAC)  ? Mac::SpoofAll()  : true;
+    auto Notify = [&](const wchar_t* step) {
+        ++done;
+        if (cb) cb(step, (done * 100) / total);
+    };
 
-    if (cb) cb(L"Spoofing CPU serial...", 30);
-    r.cpu  = (mask & COMP_CPU)  ? Cpu::SpoofAll()  : true;
+    if (mask & COMP_MAC) {
+        r.mac = Mac::SpoofAll();
+        Notify(L"MAC Address");
+    }
+    if (mask & COMP_CPU) {
+        r.cpu = Cpu::SpoofAll();
+        Notify(L"CPU Serial");
+    }
+    if (mask & COMP_DISK) {
+        r.disk = Disk::SpoofAll();
+        Notify(L"Disk Serial");
+    }
+    if (mask & COMP_GPU) {
+        r.gpu = Gpu::SpoofAll();
+        Notify(L"GPU UUID");
+    }
+    if (mask & COMP_BIOS) {
+        r.bios = Bios::SpoofAll();
+        Notify(L"BIOS Serial");
+    }
 
-    if (cb) cb(L"Spoofing disk serials...", 50);
-    r.disk = (mask & COMP_DISK) ? Disk::SpoofAll() : true;
-
-    if (cb) cb(L"Spoofing GPU UUID...", 70);
-    r.gpu  = (mask & COMP_GPU)  ? Gpu::SpoofAll()  : true;
-
-    if (cb) cb(L"Spoofing BIOS + MachineGuid...", 90);
-    r.bios = (mask & COMP_BIOS) ? Bios::SpoofAll() : true;
-
-    if (cb) cb(L"Complete.", 100);
     return r;
 }
 

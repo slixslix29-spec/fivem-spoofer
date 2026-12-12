@@ -7,45 +7,39 @@
 
 namespace fs = std::filesystem;
 
-static std::wstring AppData() {
-    wchar_t buf[MAX_PATH];
+static std::wstring GetAppData() {
+    wchar_t buf[MAX_PATH]{};
     SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, buf);
     return buf;
 }
 
-static std::wstring LocalAppData() {
-    wchar_t buf[MAX_PATH];
+static std::wstring GetLocalAppData() {
+    wchar_t buf[MAX_PATH]{};
     SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, buf);
     return buf;
 }
 
-static bool RunHidden(const std::wstring& cmd) {
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    std::wstring full = L"cmd.exe /c " + cmd;
-    if (!CreateProcessW(nullptr, &full[0], nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
-    WaitForSingleObject(pi.hProcess, 8000);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    return true;
+static void TruncateFile(const fs::path& p) {
+    if (!fs::exists(p)) return;
+    std::ofstream f(p, std::ios::trunc);
 }
 
 namespace Unlink {
 
 bool UnlinkDiscord() {
-    std::wstring appdata = AppData();
+    std::wstring appdata = GetAppData();
+    std::wstring local   = GetLocalAppData();
     std::error_code ec;
 
-    fs::path discordLs = fs::path(appdata) / L"discord" / L"Local Storage" / L"leveldb";
-    if (fs::exists(discordLs)) {
-        for (auto& e : fs::directory_iterator(discordLs, ec)) {
+    fs::path ldb = fs::path(appdata) / L"discord" / L"Local Storage" / L"leveldb";
+    if (fs::exists(ldb)) {
+        static const wchar_t* keywords[] = {
+            L"fivem", L"cfx", L"citizenfx", L"rockstar", nullptr
+        };
+        for (auto& e : fs::directory_iterator(ldb, ec)) {
             std::wstring name = e.path().filename().wstring();
-            for (auto& kw : {L"fivem", L"cfx", L"citizenfx", L"rockstar"}) {
-                if (name.find(kw) != std::wstring::npos) {
+            for (int i = 0; keywords[i]; ++i) {
+                if (name.find(keywords[i]) != std::wstring::npos) {
                     fs::remove_all(e.path(), ec);
                     break;
                 }
@@ -53,15 +47,12 @@ bool UnlinkDiscord() {
         }
     }
 
-    fs::path discordRpc = fs::path(appdata) / L"discord" / L"rpc";
-    fs::remove_all(discordRpc, ec);
+    fs::remove_all(fs::path(appdata) / L"discord" / L"rpc", ec);
 
-    fs::path discordCache = fs::path(LocalAppData()) / L"discord" / L"Cache";
-    if (fs::exists(discordCache)) {
-        for (auto& e : fs::directory_iterator(discordCache, ec)) {
+    fs::path cache = fs::path(local) / L"discord" / L"Cache";
+    if (fs::exists(cache))
+        for (auto& e : fs::directory_iterator(cache, ec))
             fs::remove(e.path(), ec);
-        }
-    }
 
     static const wchar_t* regKeys[] = {
         L"Software\\Classes\\fivem\\shell\\open\\command",
@@ -79,52 +70,39 @@ bool UnlinkDiscord() {
 }
 
 bool LogoutFiveM() {
-    std::wstring local = LocalAppData();
-    fs::path base = fs::path(local) / L"FiveM" / L"FiveM.app" / L"storage";
+    fs::path base = fs::path(GetLocalAppData()) / L"FiveM" / L"FiveM.app" / L"storage";
     std::error_code ec;
 
     static const wchar_t* tokens[] = {
-        L"ros_id.json",   L"cfxToken",          L"session.json",
-        L"auth.json",     L"user_token.json",    L"cfx_id",
-        L"ros_entitlements.json", L"entitlements.json",
-        L"rockstar_ticket.json",  L"auth_token",
+        L"ros_id.json",    L"cfxToken",        L"session.json",
+        L"auth.json",      L"user_token.json", L"cfx_id",
+        L"ros_entitlements.json",              L"entitlements.json",
+        L"rockstar_ticket.json",               L"auth_token",
         nullptr
     };
-    for (int i = 0; tokens[i]; ++i)
-        fs::remove(base / tokens[i], ec);
+    for (int i = 0; tokens[i]; ++i) fs::remove(base / tokens[i], ec);
 
     static const wchar_t* regVals[] = {
-        L"LastUser", L"AuthToken", L"RosTicket", L"SessionToken",
-        L"CfxToken", L"AccessToken", nullptr
+        L"LastUser", L"AuthToken", L"RosTicket",
+        L"SessionToken", L"CfxToken", L"AccessToken", nullptr
     };
     for (int i = 0; regVals[i]; ++i) {
         Registry::DeleteValue(HKEY_CURRENT_USER, L"Software\\CitizenFX", regVals[i]);
         Registry::DeleteValue(HKEY_CURRENT_USER, L"Software\\FiveM",     regVals[i]);
     }
 
-    fs::path profiles = fs::path(local) / L"FiveM" / L"FiveM.app" / L"profiles";
+    fs::path profiles = fs::path(GetLocalAppData()) / L"FiveM" / L"FiveM.app" / L"profiles";
     fs::remove_all(profiles, ec);
-
     return true;
 }
 
 bool CleanFiveMBridge() {
-    std::wstring local = LocalAppData();
-    std::error_code ec;
-
+    fs::path base = fs::path(GetLocalAppData()) / L"FiveM" / L"FiveM.app" / L"logs";
     static const wchar_t* logFiles[] = {
-        L"FiveM\\FiveM.app\\logs\\discord.log",
-        L"FiveM\\FiveM.app\\logs\\auth.log",
-        L"FiveM\\FiveM.app\\logs\\ros.log",
-        nullptr
+        L"discord.log", L"auth.log", L"ros.log", nullptr
     };
-    for (int i = 0; logFiles[i]; ++i) {
-        fs::path p = fs::path(local) / logFiles[i];
-        if (fs::exists(p)) {
-            std::ofstream f(p, std::ios::trunc);
-        }
-    }
-
+    for (int i = 0; logFiles[i]; ++i)
+        TruncateFile(base / logFiles[i]);
     return true;
 }
 
