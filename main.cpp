@@ -1,6 +1,10 @@
 #include <windows.h>
 #include <wrl/client.h>
+#include <wrl/event.h>
+#include <wrl/implements.h>
+#include <wrl/module.h>
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <string>
 #include <sstream>
 #include "spoof.h"
@@ -11,24 +15,26 @@
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "version.lib")
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Callback;
 
-static HWND g_hwnd    = nullptr;
+static HWND                            g_hwnd = nullptr;
 static ComPtr<ICoreWebView2Controller> g_ctrl;
 static ComPtr<ICoreWebView2>           g_wv;
 
 static bool IsElevated() {
-    BOOL el = FALSE;
-    HANDLE tok;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
-        TOKEN_ELEVATION e{};
-        DWORD sz;
-        if (GetTokenInformation(tok, TokenElevation, &e, sizeof(e), &sz)) el = e.TokenIsElevated;
-        CloseHandle(tok);
+    BOOL elevated = FALSE;
+    HANDLE token  = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        TOKEN_ELEVATION elev{};
+        DWORD sz = sizeof(elev);
+        if (GetTokenInformation(token, TokenElevation, &elev, sz, &sz))
+            elevated = elev.TokenIsElevated;
+        CloseHandle(token);
     }
-    return el != FALSE;
+    return elevated != FALSE;
 }
 
 static void Post(const std::wstring& json) {
@@ -36,30 +42,30 @@ static void Post(const std::wstring& json) {
 }
 
 static void HandleMsg(HWND hwnd, const std::wstring& msg) {
-    if (msg == L"\"minimize\"")  { ShowWindow(hwnd, SW_MINIMIZE); return; }
-    if (msg == L"\"maximize\"")  {
+    if (msg == L"\"minimize\"") { ShowWindow(hwnd, SW_MINIMIZE); return; }
+    if (msg == L"\"maximize\"") {
         WINDOWPLACEMENT wp{}; wp.length = sizeof(wp);
         GetWindowPlacement(hwnd, &wp);
         ShowWindow(hwnd, wp.showCmd == SW_MAXIMIZE ? SW_RESTORE : SW_MAXIMIZE);
         return;
     }
-    if (msg == L"\"close\"")     { DestroyWindow(hwnd); return; }
-    if (msg == L"\"drag\"")      { ReleaseCapture(); SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0); return; }
+    if (msg == L"\"close\"")  { DestroyWindow(hwnd); return; }
+    if (msg == L"\"drag\"")   { ReleaseCapture(); SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0); return; }
 
     if (msg.find(L"\"spoof\"") != std::wstring::npos) {
         int mask = Spoof::COMP_ALL;
-        auto result = Spoof::Run(mask, [](const wchar_t* step, int pct) {
+        auto res = Spoof::Run(mask, [](const wchar_t* step, int pct) {
             std::wostringstream ss;
             ss << L"{\"type\":\"progress\",\"step\":\"" << step << L"\",\"pct\":" << pct << L"}";
             Post(ss.str());
         });
         std::wostringstream ss;
         ss << L"{\"type\":\"spoof_done\","
-           << L"\"mac\":"  << (result.mac  ? L"true" : L"false") << L","
-           << L"\"cpu\":"  << (result.cpu  ? L"true" : L"false") << L","
-           << L"\"disk\":" << (result.disk ? L"true" : L"false") << L","
-           << L"\"gpu\":"  << (result.gpu  ? L"true" : L"false") << L","
-           << L"\"bios\":" << (result.bios ? L"true" : L"false") << L"}";
+           << L"\"mac\":"  << (res.mac  ? L"true" : L"false") << L","
+           << L"\"cpu\":"  << (res.cpu  ? L"true" : L"false") << L","
+           << L"\"disk\":" << (res.disk ? L"true" : L"false") << L","
+           << L"\"gpu\":"  << (res.gpu  ? L"true" : L"false") << L","
+           << L"\"bios\":" << (res.bios ? L"true" : L"false") << L"}";
         Post(ss.str());
         return;
     }
@@ -84,52 +90,85 @@ static void HandleMsg(HWND hwnd, const std::wstring& msg) {
 
 extern std::wstring GetHTML();
 
+static HWND g_initHwnd = nullptr;
+
 static void InitWebView(HWND hwnd) {
-    CreateCoreWebView2EnvironmentWithOptions(nullptr, nullptr, nullptr,
-        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [hwnd](HRESULT, ICoreWebView2Environment* env) -> HRESULT {
-                return env->CreateCoreWebView2Controller(hwnd,
-                    Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [hwnd](HRESULT, ICoreWebView2Controller* ctrl) -> HRESULT {
-                            g_ctrl = ctrl;
-                            ctrl->get_CoreWebView2(&g_wv);
-                            RECT r; GetClientRect(hwnd, &r);
-                            ctrl->put_Bounds(r);
+    g_initHwnd = hwnd;
 
-                            ComPtr<ICoreWebView2Settings> s;
-                            g_wv->get_Settings(&s);
-                            s->put_AreDefaultContextMenusEnabled(FALSE);
-                            s->put_AreDevToolsEnabled(FALSE);
-                            s->put_IsStatusBarEnabled(FALSE);
-                            s->put_IsZoomControlEnabled(FALSE);
+    auto envHandler = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+        [hwnd](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+            if (FAILED(hr) || !env) return hr;
 
-                            EventRegistrationToken tok{};
-                            g_wv->add_WebMessageReceived(
-                                Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                    [hwnd](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) -> HRESULT {
-                                        LPWSTR m = nullptr;
-                                        a->get_WebMessageAsJson(&m);
-                                        if (m) { HandleMsg(hwnd, m); CoTaskMemFree(m); }
-                                        return S_OK;
-                                    }).Get(), &tok);
+            auto ctrlHandler = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [hwnd](HRESULT hr2, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    if (FAILED(hr2) || !ctrl) return hr2;
 
-                            g_wv->NavigateToString(GetHTML().c_str());
+                    g_ctrl = ctrl;
+                    ctrl->get_CoreWebView2(&g_wv);
+
+                    RECT r{};
+                    GetClientRect(hwnd, &r);
+                    ctrl->put_Bounds(r);
+
+                    ComPtr<ICoreWebView2Settings> settings;
+                    g_wv->get_Settings(&settings);
+                    if (settings) {
+                        settings->put_AreDefaultContextMenusEnabled(FALSE);
+                        settings->put_AreDevToolsEnabled(FALSE);
+                        settings->put_IsStatusBarEnabled(FALSE);
+                        settings->put_IsZoomControlEnabled(FALSE);
+                    }
+
+                    EventRegistrationToken msgToken{};
+                    auto msgHandler = Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                        [hwnd](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                            LPWSTR raw = nullptr;
+                            args->get_WebMessageAsJson(&raw);
+                            if (raw) {
+                                HandleMsg(hwnd, raw);
+                                CoTaskMemFree(raw);
+                            }
                             return S_OK;
-                        }).Get());
-            }).Get());
+                        });
+                    g_wv->add_WebMessageReceived(msgHandler.Get(), &msgToken);
+                    g_wv->NavigateToString(GetHTML().c_str());
+                    return S_OK;
+                });
+
+            return env->CreateCoreWebView2Controller(hwnd, ctrlHandler.Get());
+        });
+
+    ComPtr<ICoreWebView2EnvironmentOptions> opts;
+    CreateCoreWebView2EnvironmentWithOptions(nullptr, nullptr, opts.Get(), envHandler.Get());
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_SIZE && g_ctrl) {
-        RECT r; GetClientRect(hwnd, &r); g_ctrl->put_Bounds(r);
+    switch (msg) {
+        case WM_SIZE:
+            if (g_ctrl) {
+                RECT r{}; GetClientRect(hwnd, &r); g_ctrl->put_Bounds(r);
+            }
+            break;
+        case WM_GETMINMAXINFO: {
+            auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
+            mm->ptMinTrackSize = {800, 500};
+            break;
+        }
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            break;
+        case WM_NCHITTEST: {
+            LRESULT hit = DefWindowProcW(hwnd, msg, wp, lp);
+            if (hit == HTCLIENT) return HTCLIENT;
+            return hit;
+        }
     }
-    if (msg == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     if (!IsElevated()) {
-        wchar_t path[MAX_PATH];
+        wchar_t path[MAX_PATH]{};
         GetModuleFileNameW(nullptr, path, MAX_PATH);
         SHELLEXECUTEINFOW sei{};
         sei.cbSize = sizeof(sei);
@@ -149,14 +188,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     wc.hInstance     = hInst;
     wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-    wc.lpszClassName = L"FMSpoofer";
+    wc.lpszClassName = L"FMSpooferWnd";
     RegisterClassExW(&wc);
 
     int sw = GetSystemMetrics(SM_CXSCREEN);
     int sh = GetSystemMetrics(SM_CYSCREEN);
-    g_hwnd = CreateWindowExW(0, L"FMSpoofer", L"FiveM Spoofer",
-        WS_POPUP | WS_VISIBLE | WS_THICKFRAME,
-        (sw - 1120) / 2, (sh - 700) / 2, 1120, 700,
+
+    g_hwnd = CreateWindowExW(
+        0,
+        L"FMSpooferWnd",
+        L"FiveM Spoofer",
+        WS_POPUP | WS_VISIBLE | WS_THICKFRAME | WS_SYSMENU,
+        (sw - 1120) / 2, (sh - 700) / 2,
+        1120, 700,
         nullptr, nullptr, hInst, nullptr);
 
     InitWebView(g_hwnd);
@@ -168,5 +212,5 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
 
     CoUninitialize();
-    return 0;
+    return static_cast<int>(m.wParam);
 }
