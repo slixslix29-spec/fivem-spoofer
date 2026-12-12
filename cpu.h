@@ -3,15 +3,14 @@
 
 namespace Cpu {
     struct CpuInfo {
-        std::wstring processorId;
+        std::wstring name;
         std::wstring identifier;
-        std::wstring vendorId;
+        std::wstring vendor;
+        std::wstring processorId;
     };
 
     CpuInfo Query();
-    bool SpoofProcessorId(const std::wstring& newId);
-    bool SpoofIdentifier(const std::wstring& newId);
     std::wstring GenerateRandomProcessorId();
+    std::wstring GenerateRandomIdentifier();
     bool SpoofAll();
-    bool Restore();
 }

@@ -2,11 +2,12 @@
 #include <string>
 
 namespace Cleaner {
+    std::wstring GetFiveMPath();
+    std::wstring GetFiveMLocal();
     bool CleanRegistry();
+    bool CleanStorage();
     bool CleanCache();
     bool CleanLogs();
-    bool CleanCitizenData();
+    bool CleanProfiles();
     bool CleanAll();
-    std::wstring GetFiveMAppPath();
-    std::wstring GetFiveMLocalPath();
 }

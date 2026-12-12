@@ -3,19 +3,21 @@
 
 namespace Bios {
     struct BiosInfo {
-        std::wstring serialNumber;
         std::wstring manufacturer;
-        std::wstring version;
-        std::wstring baseBoardSerial;
+        std::wstring productName;
+        std::wstring systemVersion;
+        std::wstring systemSerial;
+        std::wstring biosVendor;
+        std::wstring biosVersion;
+        std::wstring biosDate;
+        std::wstring baseBoardMfr;
+        std::wstring baseBoardProduct;
+        std::wstring baseBoardVersion;
         std::wstring machineGuid;
     };
 
     BiosInfo Query();
-    bool SpoofSerial(const std::wstring& newSerial);
-    bool SpoofBaseBoardSerial(const std::wstring& newSerial);
-    bool SpoofMachineGuid(const std::wstring& newGuid);
-    std::wstring GenerateRandomSerial();
-    std::wstring GenerateRandomGuid();
+    std::wstring GenerateSerial(int len = 8);
+    std::wstring GenerateGuid();
     bool SpoofAll();
-    bool Restore();
 }

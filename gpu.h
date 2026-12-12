@@ -4,15 +4,15 @@
 
 namespace Gpu {
     struct GpuInfo {
-        std::wstring deviceId;
+        std::wstring deviceKey;
         std::wstring name;
         std::wstring driverVersion;
         std::wstring uuid;
+        std::wstring type;
     };
 
     std::vector<GpuInfo> EnumGpus();
-    bool SpoofGpuUuid(const std::wstring& deviceId, const std::wstring& newUuid);
+    bool SpoofGpuUuid(const std::wstring& deviceKey, const std::wstring& newUuid, const std::wstring& type);
     std::wstring GenerateRandomUuid();
     bool SpoofAll();
-    bool Restore();
 }
