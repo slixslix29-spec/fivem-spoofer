@@ -111,6 +111,7 @@
     <ClCompile Include="disk.cpp" />
     <ClCompile Include="gpu.cpp" />
     <ClCompile Include="bios.cpp" />
+    <ClCompile Include="driver.cpp" />
     <ClCompile Include="cleaner.cpp" />
     <ClCompile Include="unlink.cpp" />
     <ClCompile Include="spoof.cpp" />
@@ -124,6 +125,7 @@
     <ClInclude Include="disk.h" />
     <ClInclude Include="gpu.h" />
     <ClInclude Include="bios.h" />
+    <ClInclude Include="driver.h" />
     <ClInclude Include="cleaner.h" />
     <ClInclude Include="unlink.h" />
     <ClInclude Include="spoof.h" />
